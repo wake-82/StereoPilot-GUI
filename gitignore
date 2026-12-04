@@ -1,0 +1,71 @@
+# =============================================================
+# StereoPilot GUI (StereoPilot-GUI.py) - .gitignore
+# Place this file in the repository root as ".gitignore".
+# Note: .gitignore does not support trailing comments, so every
+# comment is on its own line.
+# =============================================================
+
+# ---- Files created by the GUI at runtime ----
+# User settings (contain personal paths)
+stereopilot_gui_config.json
+# Run log and error log
+stereopilot_gui.log
+gui_error.log
+# Temporary work folder used during conversion (chunks / scene clips)
+_work/
+
+# ---- Models and weights (large, distributed separately) ----
+# Original StereoPilot source and the whole ckpt folder
+StereoPilot/
+ckpt/
+*.safetensors
+*.pth
+*.pt
+*.ckpt
+*.bin
+# Scene-cut weights (downloaded automatically by the GUI)
+transnetv2-pytorch-weights.pth
+
+# ---- Batch files ----
+*.bat
+*.cmd
+
+# ---- FFmpeg and other portable tools ----
+ffmpeg/
+ffmpeg.exe
+ffprobe.exe
+ffplay.exe
+ffmpeg*.zip
+ffmpeg*.7z
+git-portable/
+python-portable/
+python_embeded/
+*.exe
+
+# ---- Conversion output and test videos ----
+output/
+outputs/
+stereo_output/
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.webm
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+
+# ---- Editors and OS ----
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
