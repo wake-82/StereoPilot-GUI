@@ -3,15 +3,14 @@
 A Windows desktop GUI for [StereoPilot](https://github.com/KlingTeam/StereoPilot) that converts ordinary 2D videos into stereoscopic 3D.
 
 Pick a video, choose an output format (full/half side-by-side, top-bottom, or anaglyph), and convert. The program handles scene-cut detection, chunked processing for long videos, low-VRAM operation, and re-encoding with your original audio.
-
-**Highlights**
-- Output formats: Full SBS, Half SBS, Full TB, TB, Anaglyph, Half-Anaglyph
-- Original-resolution output via low-res composite (up to the source resolution)
-- Scene-cut detection (TransNetV2) with automatic chunk length
-- Low-VRAM mode and adjustable VRAM limit
-- Encoding options (codec, preset, quality, FPS) and Default / Original / Custom presets
-
 > **Note:** StereoPilot GUI is an unofficial, personal project. It is not affiliated with, endorsed by, or an official part of the StereoPilot project or its authors.
+
+## StereoPilot_GUI Installation
+
+1. Download `StereoPilot_Gui_installer.zip` from the [release page](https://github.com/wake-82/StereoPilot-GUI/releases/tag/v1.0).
+2. Put the installer `.bat` and `run.bat` in an empty folder (e.g. `C:\StereoPilot`).
+3. Run `StereoPilot-Install-Full.bat`. If it fails or the GPU isn't detected, use `StereoPilot-Install-Full_cuda12_8.bat` instead (for RTX 5000-series).
+4. Start the program with `run.bat`.
 
 ## Credits (Acknowledgements)
 
