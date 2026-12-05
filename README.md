@@ -93,7 +93,7 @@ The GUI's additional features are workarounds built around the official model, s
 - **3D Strength and Convergence** – Because the model was not trained for these controls, values near the maximum 3D Strength (1.5) make occlusion edges look unnatural, and Convergence shifts can squeeze or stretch the screen edges (screen border protection is used to hide empty edges).
 - **Frame rates above 16 fps** – The model works on a 16 fps time basis, so an 81-frame chunk at a higher frame rate covers a shorter time span (about 2.7 s at 30 fps) than the model was trained on. Motion handling can be less accurate, and conversion time grows in proportion to the output fps.
 - **Fps 16 and scene cut** – Scene cut is turned off and locked when Fps is 16, because per-clip frame rounding would cause audio/video sync drift.
-- **Auto Gamma** – Dark-scene brightening is a heuristic and may only improve the result for some videos.
+- **Gamma** – Dark-scene brightening is a heuristic and may only improve the result for some videos.
 - **Non-16:9 videos** – The model input is 16:9 (832×480); other aspect ratios are center-cropped or padded before conversion, which can reduce quality at the cropped or padded areas.
 - **Processing time** – Chunk-by-chunk conversion, optical flow and compositing make long videos slow to convert.
 
