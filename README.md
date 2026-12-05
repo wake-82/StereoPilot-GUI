@@ -17,6 +17,13 @@ Pick a video, choose an output format (full/half side-by-side, top-bottom, or an
 3. Run `StereoPilot-Install-Full.bat`. If it fails or the GPU isn't detected, use `StereoPilot-Install-Full_cuda12_8.bat` instead (for RTX 5000-series).
 4. Start the program with `run.bat`.
 
+Troubleshooting:
+If the installer or run.bat fails with errors such as "WinError 126",
+"DLL load failed", or "fbgemm.dll", the Microsoft Visual C++ Redistributable
+may be missing. Install the Microsoft Visual C++ Redistributable (x64) first
+(vc_redist.x64.exe), restart your PC, and then run the installer again:
+https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170
+
 ## Options
 
 ### Input / Output
