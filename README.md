@@ -59,6 +59,43 @@ Pick a video, choose an output format (full/half side-by-side, top-bottom, or an
 
 > The original audio is kept in the output. Models run at 832x480; videos are converted in chunks (81 frames = about 5 s at 16 fps), so depth may shift slightly at chunk boundaries.
 
+## Differences from the Official StereoPilot
+
+The official StereoPilot is a feed-forward model that converts one fixed-size clip in a single pass. It requires about 23 GB of VRAM (a 24 GB-class GPU) and only accepts a monocular clip of **81 frames at 832×480 and 16 fps (about 5 seconds)**. The result has a fixed, baked-in parallax, so stereo strength and convergence cannot be adjusted afterwards.
+
+StereoPilot-GUI uses the same model, but changes how it is run:
+
+- **Lower VRAM usage** – Runs on 16 GB GPUs. The text encoder is loaded layer by layer with memory mapping, the VAE can run in bf16 (Low-VRAM), and a memory-efficient attention fallback is used when flash-attn is unavailable. A VRAM limit can also be set.
+- **Long videos** – The video is split into chunks (Auto, or a fixed length of up to 4093 frames) and converted chunk by chunk. Optionally, scene cuts are detected with TransNetV2 so that each scene is converted separately. The converted clips are then merged and the original audio is added back.
+- **High-resolution output** – The model's 832×480 output is used only to estimate disparity (optical flow between its left/right pair). The original-resolution left eye is then warped by this disparity to build the right eye. Where the warp is unreliable (occlusions, flow errors), the upscaled model output is blended in.
+- **Frame rates above 16 fps** – The output can keep the source frame rate (up to 60 fps).
+- **3D Strength and Convergence** – These controls do not exist in the official model. They are applied during the warp/composite stage (disparity scaling and a horizontal shift of both eyes).
+
+## Limitations
+
+The GUI's additional features are workarounds built around the official model, so they come with trade-offs:
+
+- **Chunk boundaries** – Each chunk is processed independently, so depth and parallax can be inconsistent between chunks. Scene cut detection reduces this at cuts, but merged clips may still contain cuts, and long clips are still split into several chunks.
+- **Lower conversion quality in Low-VRAM mode** – Running the VAE in bf16 (together with the other memory-saving measures) reduces VRAM usage but can lower conversion quality compared with the official fp32 VAE.
+- **Warp composite artifacts** – The right eye is built from an *estimated* disparity map, not true depth. Estimation errors can cause stretched or smeared depth edges, ghosting, and visible seams where the warped image and the model output are blended. Fine detail in the model output may also look soft in areas where the model output is used.
+- **3D Strength and Convergence** – Because the model was not trained for these controls, values near the maximum 3D Strength (1.5) make occlusion edges look unnatural, and Convergence shifts can squeeze or stretch the screen edges (screen border protection is used to hide empty edges).
+- **Frame rates above 16 fps** – The model works on a 16 fps time basis, so an 81-frame chunk at a higher frame rate covers a shorter time span (about 2.7 s at 30 fps) than the model was trained on. Motion handling can be less accurate, and conversion time grows in proportion to the output fps.
+- **Fps 16 and scene cut** – Scene cut is turned off and locked when Fps is 16, because per-clip frame rounding would cause audio/video sync drift.
+- **Auto Gamma** – Dark-scene brightening is a heuristic and may only improve the result for some videos.
+- **Non-16:9 videos** – The model input is 16:9 (832×480); other aspect ratios are center-cropped or padded before conversion, which can reduce quality at the cropped or padded areas.
+- **Processing time** – Chunk-by-chunk conversion, optical flow and compositing make long videos slow to convert.
+
+## Getting Official-Equivalent Quality
+
+To get results closest to the official StereoPilot:
+
+1. Use a **single 16:9 video of about 5 seconds** (use *Start Time* / *End Time* to trim a longer video).
+2. Select the **Original** preset.
+
+The **Original** preset sets Fps to 16, turns off Scene cut, Pad 16:9, Gamma, Low-Res Composite and Low-VRAM, and sets the VRAM limit to *No limit*. This produces a plain 832×480, 81-frame conversion at 16 fps with no warping, compositing or extra processing. Note that Low-VRAM is off in this mode, so more VRAM is required than with the default settings.
+
+The model inference itself then runs with the same settings as the official program. The only differences are that the output is packed into your selected stereo format and re-encoded.
+
 ## Credits (Acknowledgements)
 
 This project uses source code from [StereoPilot](https://github.com/KlingTeam/StereoPilot) (MIT License, Copyright (c) 2025 StereoPilot Team).<br>
