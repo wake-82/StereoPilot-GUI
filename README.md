@@ -96,6 +96,16 @@ The **Original** preset sets Fps to 16, turns off Scene cut, Pad 16:9, Gamma, Lo
 
 The model inference itself then runs with the same settings as the official program. The only differences are that the output is packed into your selected stereo format and re-encoded.
 
+## Resolution, Frames and Processing Cost
+
+StereoPilot always feeds the model an **832×480** frame, regardless of the resolution of the source video. The source is center-cropped or padded to this size before conversion. This means the AI inference cost and VRAM usage do **not** depend on the source resolution: a 480p video and a 4K video use the same amount of VRAM per chunk.
+
+What changes the AI workload is the **chunk length**, i.e. the number of frames the model processes at once. Longer chunks use much more VRAM and take more time per chunk, in exchange for fewer chunk boundaries. A fixed 81-frame chunk is what the model was trained on.
+
+Source and output resolution still affect the stages outside the model. With **Low-Res Composite** on, the original-resolution video is decoded, warped, composited and encoded on the CPU, so higher source or output resolutions (Output: 720p / 1080p / Original) increase processing time and RAM usage, but not VRAM usage.
+
+The total conversion time is roughly proportional to the number of frames to convert (video length × output fps).
+
 ## Credits (Acknowledgements)
 
 This project uses source code from [StereoPilot](https://github.com/KlingTeam/StereoPilot) (MIT License, Copyright (c) 2025 StereoPilot Team).<br>
