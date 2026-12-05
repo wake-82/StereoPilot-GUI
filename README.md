@@ -5,6 +5,11 @@ A Windows desktop GUI for [StereoPilot](https://github.com/KlingTeam/StereoPilot
 Pick a video, choose an output format (full/half side-by-side, top-bottom, or anaglyph), and convert. The program handles scene-cut detection, chunked processing for long videos, low-VRAM operation, and re-encoding with your original audio.
 > **Note:** StereoPilot GUI is an unofficial, personal project. It is not affiliated with, endorsed by, or an official part of the StereoPilot project or its authors.
 
+## 3D Conversion Sample Video
+
+[Street dance](https://youtu.be/uHgixAJVjHI?si=z_SDgoCTgJTSQF8S)
+- Selected 1080p as the output resolution in the program's default settings.
+
 ## StereoPilot_GUI Installation
 
 1. Download `StereoPilot_Gui_installer.zip` from the [release page](https://github.com/wake-82/StereoPilot-GUI/releases/tag/v1.0).
