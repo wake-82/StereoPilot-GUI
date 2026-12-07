@@ -24,6 +24,22 @@ may be missing. Install the Microsoft Visual C++ Redistributable (x64) first
 (vc_redist.x64.exe), restart your PC, and then run the installer again:
 https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170
 
+## Update History
+
+| Version | Changes |
+|---|---|
+| v1.0 | First release. |
+| v1.1 | Changed the Gamma value and the order in which Sharpen is applied, and reduced the blotchy (stain-like) patches that appeared when compositing with Low-Res Composite. Turning on the Gamma and Sharpen options slightly reduces artifacts. |
+
+## How to Update
+
+1. Open [stereopilot_gui.py](https://github.com/wake-82/StereoPilot-GUI/blob/main/stereopilot_gui.py) on GitHub and click the **Download raw file** button to download `stereopilot_gui.py`.
+2. Copy the downloaded `stereopilot_gui.py` into the `stereopilot-gui` folder inside the folder where StereoPilot is installed, and overwrite the existing file.
+   - Example path: `C:\<your install folder>\stereopilot-gui`
+3. Start the program with `run.bat`.
+
+Alternatively, you can simply run the installer script (`.bat`) from the [release page](https://github.com/wake-82/StereoPilot-GUI/releases/tag/v1.0) again to reinstall.
+
 ## Options
 
 ### Input / Output
@@ -37,7 +53,7 @@ https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=ms
 
 | Option | Default | Description |
 |---|---|---|
-| **Preset** | Default | **Default** restores the program defaults. **Original** restores StereoPilot's own defaults (Fps 16, Pad 16:9 off, Gamma off, Low-Res Composite off, Low-VRAM off, VRAM limit = No limit). **Custom** is only a status indicator that is selected automatically when your settings match neither preset. Input/output paths, start/end time and GPU are kept when a preset is applied. |
+| **Preset** | Default | **Default** restores the program defaults. **Original** restores StereoPilot's own defaults (Fps 16, Pad 16:9 off, Gamma off, Sharpen off, Low-Res Composite off, Low-VRAM off, VRAM limit = No limit). **Custom** is only a status indicator that is selected automatically when your settings match neither preset. Input/output paths, start/end time and GPU are kept when a preset is applied. |
 | **Prompt** | `A high quality video.` | Short English text prompt given to the model. It is used for every chunk. An empty field falls back to the default. |
 | **Output Format** | Full SBS | Stereo layout of the result: Full SBS (side by side, 2x width), Half SBS (side by side, half width), Full TB (top/bottom, 2x height), Half TB (top/bottom, half height), Anaglyph (red-cyan, full color) or Anaglyph (red-cyan, half color). |
 | **3D Strength** | 1.0 | Scales the left/right disparity (1.0–1.5). 1.0 is the model's original depth. Higher values strengthen the 3D effect, but occlusion edges may look unnatural above ~1.5x. |
@@ -47,7 +63,8 @@ https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=ms
 | **Chunk (frames)** | Auto | Number of frames fed to the model at once. **Auto** chooses the chunk size for each clip from its frame count (minimum 81, rounded up to 4n+1) and splits clips that exceed the VRAM-based safe limit into equal chunks. A number (21–4093) is rounded down to 4n+1 and used for every clip. Larger values mean fewer chunk boundaries but much more VRAM and time. Scene cut On always uses Auto; typing a number turns Scene cut Off, and selecting Auto turns it back On. |
 | **Scene cut threshold** | 50 | Sensitivity of TransNetV2 scene-cut detection (1–99). Lower = more cuts detected, higher = fewer. `Off` disables detection and processes the whole video as a single clip. Each scene is converted separately, which prevents depth from drifting across cuts. The TransNetV2 weights are downloaded automatically on first use. |
 | **Scene merge target** (field next to Scene cut threshold) | 81 | Target clip length in frames (at the output FPS). Neighboring scenes are joined by length only, so each clip is as close to this value as possible. Used only when Scene cut is On. |
-| **Gamma**  | On | Dark input can degrade the conversion (broken shapes, vertical streaks). When enabled, the dark tones of the model input are brightened before conversion, and the lift is undone on the converted right eye. The left eye is always the original video, so the final brightness is unchanged. It may improve the result only in some videos. |
+| **Gamma** | On | Dark input can degrade the conversion (broken shapes, vertical streaks). When enabled, the dark tones of the model input are brightened before conversion, and this is applied to the whole video (every scene/chunk; only pure black frames are skipped). Only the dark tones are lifted, while midtones and highlights are barely changed. The lift is undone on the converted right eye, and the left eye is always the original video, so the final brightness is unchanged. It may improve the result only in some videos. |
+| **Sharpen** | On | Applies a light unsharp mask (amount 0.5) to the intermediate video that is fed to the model (after Gamma, before it is encoded and converted). The model works on this sharpened clip, which slightly reduces artifacts in the conversion. With Low-Res Composite on, the original-resolution left eye and the final output are not sharpened directly. |
 | **Low-Res Composite** | On | On: the 480p model output is used only to estimate disparity, and the original/high-resolution left eye is warped into the right eye (occluded areas fall back to the model output). This gives a high-quality result and enables Output resolution, 3D Strength and Convergence. Off: plain 832x480 conversion without warping/compositing; Output is fixed to 832x480 and 3D Strength / Convergence are not applied. |
 | **Low-VRAM** | On | On: the VAE runs in bf16, using about half the VAE memory (recommended for ~16 GB GPUs). Off: the VAE runs in fp32 as in the original StereoPilot (more VRAM, possibly slightly more accurate). |
 
@@ -61,7 +78,6 @@ https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=ms
 | **Quality** | 16 | CRF (software encoders) or CQ (NVENC), 0–51. Lower = higher quality and larger files. |
 | **Fps** | Original | Frame rate of the output. **Original** keeps the source frame rate (up to 60 fps). **16** uses the model's native 16 fps: fewer frames are converted so it is faster, but motion is less smooth. Selecting 16 turns Scene cut Off and locks it, because per-clip frame rounding would cause audio/video sync drift. |
 | **Pad 16:9** | On | Adds black bars so that each eye is 16:9. Both eyes get the bars at the same position, so their disparity is 0. |
-| **Sharpen** | Off | Applies a light unsharp mask (amount 0.5) to the final left/right images. Useful when the result looks slightly soft, especially at 480p. |
 
 ### Time Range
 
@@ -93,7 +109,8 @@ The GUI's additional features are workarounds built around the official model, s
 - **3D Strength and Convergence** – Because the model was not trained for these controls, values near the maximum 3D Strength (1.5) make occlusion edges look unnatural, and Convergence shifts can squeeze or stretch the screen edges (screen border protection is used to hide empty edges).
 - **Frame rates above 16 fps** – The model works on a 16 fps time basis, so an 81-frame chunk at a higher frame rate covers a shorter time span (about 2.7 s at 30 fps) than the model was trained on. Motion handling can be less accurate, and conversion time grows in proportion to the output fps.
 - **Fps 16 and scene cut** – Scene cut is turned off and locked when Fps is 16, because per-clip frame rounding would cause audio/video sync drift.
-- **Gamma** – Dark-scene brightening is a heuristic and may only improve the result for some videos.
+- **Gamma** – The brightening is applied to the whole video (only pure black frames are skipped), not just to detected dark scenes. It may only improve the result for some videos.
+- **Sharpen** – The sharpening is applied to the model input, not to the final image, so it only reduces artifacts slightly and does not make the final output sharper. With Low-Res Composite off, the sharpened model input is also used as the left eye.
 - **Non-16:9 videos** – The model input is 16:9 (832×480); other aspect ratios are center-cropped or padded before conversion, which can reduce quality at the cropped or padded areas.
 - **Processing time** – Chunk-by-chunk conversion, optical flow and compositing make long videos slow to convert.
 
@@ -104,7 +121,7 @@ To get results closest to the official StereoPilot:
 1. Use a **single 16:9 video of about 5 seconds** (use *Start Time* / *End Time* to trim a longer video).
 2. Select the **Original** preset.
 
-The **Original** preset sets Fps to 16, turns off Scene cut, Pad 16:9, Gamma, Low-Res Composite and Low-VRAM, and sets the VRAM limit to *No limit*. This produces a plain 832×480, 81-frame conversion at 16 fps with no warping, compositing or extra processing. Note that Low-VRAM is off in this mode, so more VRAM is required than with the default settings.
+The **Original** preset sets Fps to 16, turns off Scene cut, Pad 16:9, Gamma, Sharpen, Low-Res Composite and Low-VRAM, and sets the VRAM limit to *No limit*. This produces a plain 832×480, 81-frame conversion at 16 fps with no warping, compositing or extra processing. Note that Low-VRAM is off in this mode, so more VRAM is required than with the default settings.
 
 The model inference itself then runs with the same settings as the official program. The only differences are that the output is packed into your selected stereo format and re-encoded.
 
