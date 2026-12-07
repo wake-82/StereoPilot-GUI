@@ -135,6 +135,11 @@ Source and output resolution still affect the stages outside the model. With **L
 
 The total conversion time is roughly proportional to the number of frames to convert (video length × output fps).
 
+## Troubleshooting
+
+**Q: The converted scene looks blurry.**
+A: StereoPilot's conversion quality drops significantly in dark scenes. If a bright scene precedes the problematic one, try converting from that bright scene through to the problematic scene in a single pass. Results may also vary depending on the chunk length.
+
 ## Credits (Acknowledgements)
 
 This project uses source code from [StereoPilot](https://github.com/KlingTeam/StereoPilot) (MIT License, Copyright (c) 2025 StereoPilot Team).<br>
