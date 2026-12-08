@@ -167,6 +167,7 @@ Built with the help of:
 - [NumPy](https://numpy.org/) — BSD License
 - [FFmpeg](https://ffmpeg.org/) — invoked as an external executable;<br>
   builds fetched from https://github.com/BtbN/FFmpeg-Builds are licensed GPL v3
+- [triton-windows](https://github.com/woct0rdho/triton-windows) — MIT License
 - NVIDIA `nvidia-smi` — invoked as an external tool for GPU detection (not redistributed)
 
 Full license texts for each third-party library are included in the `THIRD_PARTY_LICENSES/` folder.
