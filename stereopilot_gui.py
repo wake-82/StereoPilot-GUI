@@ -2116,10 +2116,11 @@ TR = {
         "out_label": "Output Folder", "out_btn": "Select Folder...", "open_out": "Open Output Folder", "open_scene": "Open Temp Folder",
         "prompt_grp": "Prompt (short English description of the video; used for every chunk)",
         "prompt_default": "A high quality video.",
-        "opt_grp": "Conversion Options", "preset_default": "Default", "preset_original": "Original", "preset_custom": "Custom",
+        "opt_grp": "Conversion Options", "preset_default": "Default", "preset_original": "Original", "preset_tiling": "Tiling", "preset_custom": "Custom",
         "tip_preset_default": "Resets the conversion and encoding options to the program defaults (paths, start/end time, GPU and Torch.compile are kept).",
         "tip_preset_original": "StereoPilot's own settings: Fps 16, Pad 16:9, Auto Gamma, Sharpen, Low-Res Composite, Tiling and Low-VRAM off, VRAM limit = No limit (Fps 16 turns Scene cut Off). Torch.compile is not changed.",
-        "tip_preset_custom": "Shown when the options match neither preset. To change values, edit the options or pick Default / Original.", "enc_grp": "Encoding Options", "vcodec": "Codec", "preset": "Preset", "cq": "Quality", "pad169": "Pad 16:9", "auto_gamma": "Gamma", "lowres_comp": "Low-Res Composite", "tiling": "Tiling", "sharpen": "Sharpen",
+        "tip_preset_tiling": "Default settings with Gamma, Low-Res Composite and Pad 16:9 off, and Tiling on.",
+        "tip_preset_custom": "Shown when the options match no preset. To change values, edit the options or pick Default / Original / Tiling.", "enc_grp": "Encoding Options", "vcodec": "Codec", "preset": "Preset", "cq": "Quality", "pad169": "Pad 16:9", "auto_gamma": "Gamma", "lowres_comp": "Low-Res Composite", "tiling": "Tiling", "sharpen": "Sharpen",
         "tip_tiling": "Converts the frame as 2x2 overlapping tiles for more detail (about 5x slower).\n"
                       "Unchecked (default): whole frame at 832x480. Use it only for parts that look wrong or lack detail (set Start / End time).",
         "tip_compile": "Off on first run; your choice is then remembered and presets do not change it. Compiles the transformer blocks with torch.compile (needs triton-windows + Python include/libs: run StereoPilot-install_torch_compile.bat).\n"
@@ -3225,8 +3226,8 @@ class StereoPilotGUI(QMainWindow):
         self.spn_disp.setDecimals(1)
         self.spn_disp.setToolTip("1.0 = original 3D depth, 1.5 = 1.5x disparity. Larger values may make occlusion edges look unnatural.")
         row(0, 0, "fmt", self.cmb_fmt)
-        # --- Preset (right of Output Format): Default / Original reset the options, Custom = anything else
-        self.rad_preset = {k: QRadioButton() for k in ("default", "original", "custom")}
+        # --- Preset (right of Output Format): Default / Original / Tiling reset the options, Custom = anything else
+        self.rad_preset = {k: QRadioButton() for k in ("default", "original", "tiling", "custom")}
         self.grp_preset = QButtonGroup(self)
         self._preset_applying = False
         pbox = QHBoxLayout()
@@ -3498,11 +3499,13 @@ class StereoPilotGUI(QMainWindow):
         for k in ("disp", "conv"):
             self.lbls[k].setEnabled(composite)
 
-    # ---- presets (Default / Original / Custom)
+    # ---- presets (Default / Original / Tiling / Custom)
     def _preset_expected(self, name: str) -> dict:
         d = dict(DEFAULTS)
         if name == "original":
             d.update(out_fps="16", pad_16_9=False, auto_gamma=False, sharpen=False, lowres_composite=False, tiling=False, lowvram=False, vram_limit=0)
+        elif name == "tiling":
+            d.update(auto_gamma=False, lowres_composite=False, pad_16_9=False, tiling=True)
         return d
 
     def _preset_snapshot(self, d: dict | None = None) -> dict:
@@ -3534,7 +3537,7 @@ class StereoPilotGUI(QMainWindow):
         }
 
     def _sync_preset_radio(self, *_):
-        """Select Default / Original when the options match it exactly, otherwise Custom."""
+        """Select Default / Original / Tiling when the options match it exactly, otherwise Custom."""
         if getattr(self, "_preset_applying", False) or not hasattr(self, "rad_preset"):
             return
         try:
@@ -3542,7 +3545,7 @@ class StereoPilotGUI(QMainWindow):
         except Exception:
             return
         key = "custom"
-        for k in ("default", "original"):
+        for k in ("default", "original", "tiling"):
             if cur == self._preset_snapshot(self._preset_expected(k)):
                 key = k
                 break
