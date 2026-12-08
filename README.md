@@ -32,7 +32,7 @@ This step is optional. StereoPilot works without torch.compile, so follow these 
 2. Extract the zip file and copy its contents into your StereoPilot installation folder (the folder that contains `run.bat`, e.g. `C:\StereoPilot`).
 3. Apply the `enable_long_path.reg` registry file, then restart your computer. Long path support in Windows is required for torch.compile to work reliably. (If you have already applied it, you can skip this step.) https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation?tabs=registry
 4. Run `StereoPilot-install_torch_compile.bat` to install the components required for torch.compile.
-5. Start StereoPilot GUI with `run.bat` and check the torch.compile option. If you can check it, torch.compile is ready to use. If the option is disabled (grayed out), the installation did not complete correctly.
+5. Start StereoPilot GUI with `run.bat` and check the torch.compile option. A short test runs when you check it. If the option stays checked, torch.compile is ready to use. If a warning appears and the option unchecks itself, the installation did not complete correctly.
 
 > **Note:** When converting with torch.compile, expect a preparation delay before the conversion starts. This is normal, as torch.compile needs this time to optimize the model for acceleration.
 
@@ -42,6 +42,7 @@ This step is optional. StereoPilot works without torch.compile, so follow these 
 |---|---|
 | v1.0 | First release. |
 | v1.1 | Changed the Gamma value and the order in which Sharpen is applied, and reduced the blotchy (stain-like) patches that appeared when compositing with Low-Res Composite. Turning on the Gamma and Sharpen options slightly reduces artifacts. |
+| v1.2 | Added the Tiling option and the Torch.compile option. |
 
 ## How to Update
 
@@ -65,7 +66,7 @@ Alternatively, you can simply run the installer script (`.bat`) from the [releas
 
 | Option | Default | Description |
 |---|---|---|
-| **Preset** | Default | **Default** restores the program defaults. **Original** restores StereoPilot's own defaults (Fps 16, Pad 16:9 off, Gamma off, Sharpen off, Low-Res Composite off, Low-VRAM off, VRAM limit = No limit). **Custom** is only a status indicator that is selected automatically when your settings match neither preset. Input/output paths, start/end time and GPU are kept when a preset is applied. |
+| **Preset** | Default | **Default** restores the program defaults. **Original** restores StereoPilot's own defaults (Fps 16, Pad 16:9 off, Gamma off, Sharpen off, Low-Res Composite off, Tiling off, Low-VRAM off, VRAM limit = No limit). **Custom** is only a status indicator that is selected automatically when your settings match neither preset. Input/output paths, start/end time and GPU and Torch.compile are kept when a preset is applied. |
 | **Prompt** | `A high quality video.` | Short English text prompt given to the model. It is used for every chunk. An empty field falls back to the default. |
 | **Output Format** | Full SBS | Stereo layout of the result: Full SBS (side by side, 2x width), Half SBS (side by side, half width), Full TB (top/bottom, 2x height), Half TB (top/bottom, half height), Anaglyph (red-cyan, full color) or Anaglyph (red-cyan, half color). |
 | **3D Strength** | 1.0 | Scales the left/right disparity (1.0–1.5). 1.0 is the model's original depth. Higher values strengthen the 3D effect, but occlusion edges may look unnatural above ~1.5x. |
@@ -77,8 +78,10 @@ Alternatively, you can simply run the installer script (`.bat`) from the [releas
 | **Scene merge target** (field next to Scene cut threshold) | 81 | Target clip length in frames (at the output FPS). Neighboring scenes are joined by length only, so each clip is as close to this value as possible. Used only when Scene cut is On. |
 | **Gamma** | On | Dark input can degrade the conversion (broken shapes, vertical streaks). When enabled, the dark tones of the model input are brightened before conversion, and this is applied to the whole video (every scene/chunk; only pure black frames are skipped). Only the dark tones are lifted, while midtones and highlights are barely changed. The lift is undone on the converted right eye, and the left eye is always the original video, so the final brightness is unchanged. It may improve the result only in some videos. |
 | **Sharpen** | On | Applies a light unsharp mask (amount 0.5) to the intermediate video that is fed to the model (after Gamma, before it is encoded and converted). The model works on this sharpened clip, which slightly reduces artifacts in the conversion. With Low-Res Composite on, the original-resolution left eye and the final output are not sharpened directly. |
-| **Low-Res Composite** | On | On: the 480p model output is used only to estimate disparity, and the original/high-resolution left eye is warped into the right eye (occluded areas fall back to the model output). This gives a high-quality result and enables Output resolution, 3D Strength and Convergence. Off: plain 832x480 conversion without warping/compositing; Output is fixed to 832x480 and 3D Strength / Convergence are not applied. |
+| **Low-Res Composite** | On | On: the 480p model output is used only to estimate disparity, and the original/high-resolution left eye is warped into the right eye (occluded areas fall back to the model output). This gives a high-quality result and enables Output resolution, 3D Strength and Convergence. Off: plain 832x480 conversion without warping/compositing; Output is fixed to 832x480 (1640x946 with Tiling) and 3D Strength / Convergence are not applied. |
+| **Tiling** | Off | Converts the video in four parts for more detail. The source is fitted to a 1640x946 canvas (center-cropped or padded) and cut into a 2x2 grid of slightly overlapping 832x480 (480p) tiles. Each tile is converted separately, and the results are stitched back into one video. The whole frame is also converted once at 832x480 as a depth reference to keep the tiles consistent. Fine detail may improve, but the 3D depth may look unnatural, and conversion is about **5x slower**. Recommended only for parts that look wrong or lack detail (use *Start Time* / *End Time*). |
 | **Low-VRAM** | On | On: the VAE runs in bf16, using about half the VAE memory (recommended for ~16 GB GPUs). Off: the VAE runs in fp32 as in the original StereoPilot (more VRAM, possibly slightly more accurate). |
+| **Torch.compile** | Off | Speeds up conversion by compiling the model's transformer blocks. Requires the [optional installation](#enabling-torchcompile-optional). When you check it, a test compile runs on your PC; if it is not supported, the option turns itself off. There is a preparation delay the first time each chunk size is compiled (cached afterwards). While it is on, the transformer runs in bf16. |
 
 ### Encoding Options
 
@@ -133,7 +136,7 @@ To get results closest to the official StereoPilot:
 1. Use a **single 16:9 video of about 5 seconds** (use *Start Time* / *End Time* to trim a longer video).
 2. Select the **Original** preset.
 
-The **Original** preset sets Fps to 16, turns off Scene cut, Pad 16:9, Gamma, Sharpen, Low-Res Composite and Low-VRAM, and sets the VRAM limit to *No limit*. This produces a plain 832×480, 81-frame conversion at 16 fps with no warping, compositing or extra processing. Note that Low-VRAM is off in this mode, so more VRAM is required than with the default settings.
+The **Original** preset sets Fps to 16, turns off Scene cut, Pad 16:9, Gamma, Sharpen, Low-Res Composite, Tiling and Low-VRAM, and sets the VRAM limit to *No limit*. This produces a plain 832×480, 81-frame conversion at 16 fps with no warping, compositing or extra processing. Note that Low-VRAM is off in this mode, so more VRAM is required than with the default settings.
 
 The model inference itself then runs with the same settings as the official program. The only differences are that the output is packed into your selected stereo format and re-encoded.
 
