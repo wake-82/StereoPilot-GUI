@@ -24,6 +24,18 @@ may be missing. Install the Microsoft Visual C++ Redistributable (x64) first
 (vc_redist.x64.exe), restart your PC, and then run the installer again:
 https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170
 
+## Enabling torch.compile (Optional)
+
+This step is optional. StereoPilot works without torch.compile, so follow these instructions only if you want to use it to accelerate conversion.
+
+1. Download `StereoPilot-install_torch_compile.zip` from the [release page](https://github.com/wake-82/StereoPilot-GUI/releases/tag/v1.0).
+2. Extract the zip file and copy its contents into your StereoPilot installation folder (the folder that contains `run.bat`, e.g. `C:\StereoPilot`).
+3. Apply the `enable_long_path.reg` registry file, then restart your computer. Long path support in Windows is required for torch.compile to work reliably. (If you have already applied it, you can skip this step.) https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation?tabs=registry
+4. Run `StereoPilot-install_torch_compile.bat` to install the components required for torch.compile.
+5. Start StereoPilot GUI with `run.bat` and check the torch.compile option. If you can check it, torch.compile is ready to use. If the option is disabled (grayed out), the installation did not complete correctly.
+
+> **Note:** When converting with torch.compile, expect a preparation delay before the conversion starts. This is normal, as torch.compile needs this time to optimize the model for acceleration.
+
 ## Update History
 
 | Version | Changes |
