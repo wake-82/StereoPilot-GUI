@@ -153,7 +153,7 @@ The total conversion time is roughly proportional to the number of frames to con
 ## Troubleshooting
 
 **Q: The converted scene looks blurry.**<br>
-A: StereoPilot's conversion quality drops significantly in dark scenes. If a bright scene precedes the problematic one, try converting from that bright scene through to the problematic scene in a single pass. Results may also vary depending on the chunk length.
+A: StereoPilot's conversion quality drops significantly in dark scenes. If a bright scene precedes the problematic one, try converting from that bright scene through to the problematic scene in a single pass. Results may also vary depending on the chunk length. You can also try the **Tiling** option on the problematic part (use *Start Time* / *End Time*). It may improve detail, but the 3D depth may look unnatural and conversion is about 5x slower.
 
 ## Credits (Acknowledgements)
 
