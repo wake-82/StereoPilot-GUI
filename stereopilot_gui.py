@@ -46,6 +46,22 @@ MODEL_W, MODEL_H, MODEL_FPS, CHUNK_FRAMES = 832, 480, 16, 81   # CHUNK_FRAMES = 
 CHUNK_MIN, CHUNK_MAX = 21, 4093
 CHUNK_PRESETS = (81,)     # UI drop-down choices (values can also be typed)
 CHUNK_DEFAULT = 81               # UI default
+# 1280x720 (Offload + Tiled decode): measured max chunk (frames) = 101 at 14 GB, 121 at 16 GB. Beyond that the run does not
+# fail but stalls (no progress). Between the two points: linear (10 frames per GB, rounded down to 4n+1); 16 GB and more: 121.
+CHUNK_720_AT_14, CHUNK_720_AT_16 = 101, 121
+
+
+def chunk_cap_720(vram_gb: float) -> int:
+    """Chunk limit (frames) for 1280x720 at the given usable VRAM (GiB)."""
+    if vram_gb <= 14.0:
+        return CHUNK_720_AT_14
+    if vram_gb >= 16.0:
+        return CHUNK_720_AT_16
+    v = int(CHUNK_720_AT_14 + (vram_gb - 14.0) * (CHUNK_720_AT_16 - CHUNK_720_AT_14) / 2.0)
+    return max(CHUNK_720_AT_14, (v - 1) // 4 * 4 + 1)
+
+
+VRAM_LIMIT_MIN, VRAM_LIMIT_MAX = 4, 128   # allowed range of a typed VRAM limit (GB); 0 = No limit
 SCENE_OFF = "off"                # UI "Off": disable scene-cut detection (process the whole video as one clip)
 SCENE_DEFAULT = 50               # UI default
 SCENE_PRESETS = ("Off", "50")   # UI drop-down choices (values can also be typed, 1-99)
@@ -407,6 +423,37 @@ def _make_sdpa_attention():
     return attn
 
 
+def _tiled_decode(torch, decode, zs, overlap=8):
+    """VAE decode in 2x2 overlapping spatial tiles (latent units, 8x upscale), blended with linear ramps."""
+    results = []
+    for z in zs:                                      # z: [C, T, h, w]
+        h, w = z.shape[-2:]
+        th, tw = (h + overlap + 1) // 2, (w + overlap + 1) // 2
+        acc = weight = None
+        for top in (0, h - th):
+            for left in (0, w - tw):
+                part = decode([z[..., top:top + th, left:left + tw]])[0].float().cpu()
+                ph, pw = part.shape[-2:]
+                if acc is None:
+                    acc = torch.zeros(*part.shape[:-2], h * 8, w * 8)
+                    weight = torch.zeros(h * 8, w * 8)
+                my, mx = torch.ones(ph), torch.ones(pw)
+                for m, start, size, full in ((my, top, th, h), (mx, left, tw, w)):
+                    n = (2 * size - full) * 8         # overlapping pixels
+                    ramp = torch.linspace(0, 1, n + 2)[1:-1]
+                    if start > 0:
+                        m[:n] = ramp
+                    else:
+                        m[-n:] = ramp.flip(0)
+                mask = my[:, None] * mx[None, :]
+                y, x = top * 8, left * 8
+                acc[..., y:y + ph, x:x + pw] += part * mask
+                weight[y:y + ph, x:x + pw] += mask
+                del part
+        results.append((acc / weight).to(z.device))
+    return results
+
+
 def _wrap_stage(obj, name, tag):
     """After each stage (VAE encode / transformer / VAE decode), log the peak VRAM and
         clear the cache so the VRAM shown in Task Manager stays close to actual use."""
@@ -583,6 +630,7 @@ def _install_fast_forward(torch, transformer, wm, device, use_compile, max_shape
 
 
 def _worker_main():
+    global MODEL_W, MODEL_H
     import argparse
     import traceback
 
@@ -594,10 +642,13 @@ def _worker_main():
     ap.add_argument("--shift", type=float, default=5.0)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--tdtype", default="float8")
-    ap.add_argument("--lowvram", type=int, default=1)
+    ap.add_argument("--width", type=int, default=832)
+    ap.add_argument("--height", type=int, default=480)
+    ap.add_argument("--memmode", default="auto", choices=["auto", "off", "offload", "tiled"])
     ap.add_argument("--frames", type=int, default=CHUNK_FRAMES)
     ap.add_argument("--compile", type=int, default=0)
     a = ap.parse_args()
+    MODEL_W, MODEL_H = a.width, a.height
 
     os.chdir(PROJ)
     sys.path.insert(0, str(PROJ))
@@ -716,7 +767,7 @@ def _worker_main():
     model.vae.model.to(device)
     model.vae.mean = model.vae.mean.to(device)
     model.vae.std = model.vae.std.to(device)
-    if a.lowvram:
+    if a.memmode != "off":
         # Run the VAE in bf16 (half the weight/activation memory of fp32). Encoding calls the model directly, so wrap it in autocast.
         model.vae.model.to(torch.bfloat16)
         model.vae.dtype = torch.bfloat16
@@ -734,7 +785,38 @@ def _worker_main():
         print("[worker] fast forward setup failed -> original forward is used.", flush=True)
     _wrap_stage(model.vae.model, "encode", "VAE encode")
     _wrap_stage(model.transformer, "forward", "transformer")
+    # "tiled" (auto: 8GB or less): decode in spatial tiles (the full-frame decode does not fit)
+    _gb = torch.cuda.get_device_properties(0).total_memory / 2**30
+    try:
+        _gb = min(_gb, float(_lim)) if _lim else _gb
+    except ValueError:
+        pass
+    _mode = a.memmode
+    if _mode == "auto":
+        _mode = "tiled" if _gb <= 8.5 else "offload" if _gb <= 12.5 else "off"
+    if _mode == "tiled":
+        _full_decode = model.vae.decode
+        model.vae.decode = lambda zs: _tiled_decode(torch, _full_decode, zs)
+        print("[worker] Low-VRAM mode: VAE decode in 2x2 tiles.", flush=True)
     _wrap_stage(model.vae, "decode", "VAE decode")
+    # "offload" / "tiled": keep the transformer in RAM while the VAE encodes / decodes
+    if _mode in ("offload", "tiled"):
+        def _place_transformer(obj, name, where):
+            orig = getattr(obj, name)
+
+            def run(*aa, **kk):
+                model.transformer.to(where)
+                if where == "cpu":
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                return orig(*aa, **kk)
+            setattr(obj, name, run)
+        _place_transformer(model.vae.model, "encode", "cpu")
+        _place_transformer(model.transformer, "forward", device)
+        _place_transformer(model.vae, "decode", "cpu")
+        model.transformer.to("cpu")
+        torch.cuda.empty_cache()
+        print("[worker] Low-VRAM mode: transformer is offloaded to RAM during VAE encode/decode.", flush=True)
     try:
         free, total = torch.cuda.mem_get_info()
         print(f"[worker] VRAM after load: {(total - free) / 2**30:.1f} / {total / 2**30:.1f} GiB", flush=True)
@@ -1806,7 +1888,7 @@ class WarpComposer:
         self.W, self.H = out_w, out_h
         # Size of the "model view" the disparity is measured on: 832x480, or the stitched tile canvas when Tiling is on.
         # Pixel-based constants below are defined at 832 px width, so they are scaled by self.f for a larger view.
-        self.f = mw / float(MODEL_W)
+        self.f = mw / 832.0   # fixed reference width (the model size can be 1280x720)
         self._k5 = max(5, int(round(5 * self.f)) | 1)
         # Area that the model frame (832x480) occupies within the output frame (out_w x out_h).
         # If the output aspect ratio differs from 832:480 (e.g. original resolution), crop/pad makes the model view
@@ -2118,7 +2200,7 @@ TR = {
         "prompt_default": "A high quality video.",
         "opt_grp": "Conversion Options", "preset_default": "Default", "preset_original": "Original", "preset_tiling": "Tiling", "preset_custom": "Custom",
         "tip_preset_default": "Resets the conversion and encoding options to the program defaults (paths, start/end time, GPU and Torch.compile are kept).",
-        "tip_preset_original": "StereoPilot's own settings: Fps 16, Pad 16:9, Auto Gamma, Sharpen, Low-Res Composite, Tiling and Low-VRAM off, VRAM limit = No limit (Fps 16 turns Scene cut Off). Torch.compile is not changed.",
+        "tip_preset_original": "StereoPilot's own settings: Fps 16, Pad 16:9, Auto Gamma, Sharpen, Low-Res Composite, Tiling off, VRAM Mode = Off + No limit (Fps 16 turns Scene cut Off). Torch.compile is not changed.",
         "tip_preset_tiling": "Default settings with Gamma, Low-Res Composite and Pad 16:9 off, and Tiling on.",
         "tip_preset_custom": "Shown when the options match no preset. To change values, edit the options or pick Default / Original / Tiling.", "enc_grp": "Encoding Options", "vcodec": "Codec", "preset": "Preset", "cq": "Quality", "pad169": "Pad 16:9", "auto_gamma": "Gamma", "lowres_comp": "Low-Res Composite", "tiling": "Tiling", "sharpen": "Sharpen",
         "tip_tiling": "Converts the frame as 2x2 overlapping tiles for more detail (about 5x slower).\n"
@@ -2127,7 +2209,6 @@ TR = {
                        "The first chunk of each chunk size compiles for a while (cached afterwards); the transformer runs in bf16 while this is on.\n"
                        "When checked, a real test compile is run on this PC; the option turns itself off if it is not supported.",
         "compile_unsupported": "Torch.compile is not supported on this PC (triton-windows / Python include+libs / compiler toolchain is missing or broken). The option has been turned off automatically.\nRun StereoPilot-install_torch_compile.bat to set it up.",
-        "tip_lowvram": "Checked (default): the VAE runs in bf16 (about half the VAE memory). Unchecked: fp32 as in the original StereoPilot (more VRAM).",
         "tip_lowres_comp": "Checked (default): the original / high-resolution video is warped with the model's disparity (Output Height selectable).\nUnchecked: plain model output at the native size (832x480, or the tile canvas with Tiling); 3D Strength / Convergence are not applied.",
         "tip_sharpen": "Light sharpen (unsharp mask) on the model input clip. The final output is not sharpened directly. Default: ON.",
         "tip_auto_gamma": "Brightens the dark tones of the model input to avoid broken shapes in dark videos. It is undone before blending, so the output brightness is unchanged. May not help in every video. Default: ON.",
@@ -2140,10 +2221,10 @@ TR = {
         "prompt": "Prompt", "tip_prompt": "Text prompt for the model. Default: \"A high quality video.\" (empty = default).", "fmt": "Output Format", "height": "Output", "chunk": "Chunk (frames)", "scene": "Scene cut threshold", "scale": "Fit Mode", "start_time": "Start Time", "end_time": "End Time", "err_time_order": "Start time must be earlier than end time.",
         "steps": "Sampling Steps", "guide": "Guidance", "shift": "Shift", "seed": "Seed (-1=random)", "disp": "3D Strength", "conv": "Convergence", "cedge": "Convergence edge handling",
         "ce_replicate": "Replicate edges", "ce_crop": "Zoom & crop",
-        "tdtype": "Transformer Precision", "vramlimit": "VRAM limit", "vram_nolimit": "No limit", "gpu": "GPU", "crf": "Quality",
+        "tdtype": "Transformer Precision", "vramlimit": "VRAM Mode", "vram_nolimit": "No limit", "gpu": "GPU", "crf": "Quality",
         "fps": "Fps", "fps_16": "16", "fps_src": "Original",
         "tip_fps": "Frame rate of the output video.\nOriginal (default): keeps the source frame rate (max 60 fps).\n16: the model's own frame rate; faster, but motion is less smooth.",
-        "audio": "Keep original audio", "lowvram": "Low-VRAM", "compile": "Torch.compile", "console": "Show console window (next launch)",
+        "audio": "Keep original audio", "compile": "Torch.compile", "console": "Show console window (next launch)",
         "fmt_fsbs": "Full SBS (side by side, 2x width)", "fmt_hsbs": "Half SBS (side by side, half width)",
         "fmt_ftb": "Full TB (top/bottom, 2x height)", "fmt_tb": "Half TB (top/bottom, half height)",
         "fmt_anaglyph": "Anaglyph (red-cyan color)", "fmt_half-anaglyph": "Anaglyph (red-cyan half color)",
@@ -2176,7 +2257,7 @@ PROMPT_DEFAULT = "A high quality video."   # default prompt (best quality); used
 DEFAULTS = {
     "output_dir": "",
     "last_in_dir": "", "last_out_dir": "",   # last folder used in the input / output pickers
-    "fmt": "fsbs", "height": 480, "out_fps": "src", "use_start": False, "start_str": "00:00:00", "use_end": False, "end_str": "00:00:00", "vcodec": "libx265", "preset": "ultrafast", "quality": 16, "pad_16_9": True, "auto_gamma": True, "lowres_composite": True, "tiling": False, "sharpen": True, "lowvram": True, "torch_compile": False, "prompt": PROMPT_DEFAULT, "gpu": 0, "gpu_name": "", "vram_limit": 14, "conv": 0.5, "disp_scale": 1.0, "chunk_frames": CHUNK_DEFAULT, "scene_threshold": SCENE_DEFAULT, "merge_min": SCENE["merge_min"],
+    "fmt": "fsbs", "height": 480, "out_fps": "src", "use_start": False, "start_str": "00:00:00", "use_end": False, "end_str": "00:00:00", "vcodec": "libx265", "preset": "ultrafast", "quality": 16, "pad_16_9": True, "auto_gamma": True, "lowres_composite": True, "tiling": False, "sharpen": True, "mem_mode": "auto", "native_h": 480, "torch_compile": False, "prompt": PROMPT_DEFAULT, "gpu": 0, "gpu_name": "", "vram_limit": 14, "conv": 0.5, "disp_scale": 1.0, "chunk_frames": CHUNK_DEFAULT, "scene_threshold": SCENE_DEFAULT, "merge_min": SCENE["merge_min"],
 }
 
 # Options removed from the UI and fixed in code (edit the values here to change them)
@@ -2497,7 +2578,8 @@ class ConvertWorker(QThread):
         cmd = [exe, str(Path(__file__).resolve()), "--worker", "--jobs", str(jobs_file),
                "--steps", str(self.p["steps"]), "--guide", str(self.p["guide"]),
                "--shift", str(self.p["shift"]), "--seed", str(self.p["seed"]),
-               "--tdtype", self.p["tdtype"], "--lowvram", "1" if self.p.get("lowvram", True) else "0",
+               "--tdtype", self.p["tdtype"], "--memmode", str(self.p.get("mem_mode", "auto")),
+               "--width", str(MODEL_W), "--height", str(MODEL_H),
                "--frames", str(self.chunk),
                "--compile", "1" if self.p.get("torch_compile") else "0"]
         env = dict(os.environ)
@@ -2580,7 +2662,7 @@ class ConvertWorker(QThread):
         use_warp = bool(self.p.get("lowres_composite", True))   # Off: plain 480p model output (no warp / composite)
         tile_st = TileStitcher() if self.p.get("tiling") else None      # Tiling: the "model pair" is the stitched tile canvas
         mw, mh = (tile_st.W, tile_st.H) if tile_st else (MODEL_W, MODEL_H)
-        oh = self.p["height"] if use_warp else MODEL_H                  # MODEL_H = "native" (832x480 / tile canvas)
+        oh = self.p["height"] if use_warp else MODEL_H                  # MODEL_H = "native" (model size / tile canvas)
         if oh == 0:   # Original resolution (rounded to even)
             sw, sh = probe_size(str(src))
             if sw <= 0 or sh <= 0:
@@ -2900,12 +2982,25 @@ class ConvertWorker(QThread):
                 self.chunk = CHUNK_FRAMES
                 self.log.emit("[Info] scene cut is on -> chunk length forced to Auto")
             self.progress.emit(0)
+            # 1280x720 (Offload + Tiled decode): longer chunks run out of VRAM or stall -> hard cap that follows the usable VRAM
+            # (limit, or the card when No limit).
+            _hard = 0
+            if MODEL_H == 720:
+                _v720, _w720 = effective_vram_gb(int(self.p.get("vram_limit", 0) or 0), self.p.get("gpu", 0))
+                _hard = chunk_cap_720(_v720)
             if self.chunk_auto:
                 _vram, _why = effective_vram_gb(int(self.p.get("vram_limit", 0) or 0), self.p.get("gpu", 0))
                 self.auto_cap = auto_cap_for(_vram)
                 self.log.emit(f"[Info] chunk length: Auto (per clip, min {CHUNK_FRAMES}, max {self.auto_cap} for VRAM {_vram:.1f} GB [{_why}])")
-            elif self.chunk != CHUNK_FRAMES:
-                self.log.emit(f"[Info] chunk length: {self.chunk} frames")
+                if _hard and self.auto_cap > _hard:
+                    self.auto_cap = _hard
+                    self.log.emit(f"[Info] 1280x720: chunk length capped at {_hard} frames (VRAM {_v720:.1f} GB)")
+            else:
+                if _hard and self.chunk > _hard:
+                    self.log.emit(f"[Info] 1280x720: chunk length {self.chunk} -> {_hard} frames (VRAM {_v720:.1f} GB)")
+                    self.chunk = _hard
+                if self.chunk != CHUNK_FRAMES:
+                    self.log.emit(f"[Info] chunk length: {self.chunk} frames")
 
             # Process files one at a time: create temp folder -> process all -> save -> delete temp folder
             n_files = len(files)
@@ -3212,13 +3307,34 @@ class StereoPilotGUI(QMainWindow):
             "Larger = fewer chunk boundaries but more VRAM and time.\n"
             "A number turns Scene cut Off; Auto turns it back On.")
         self.cmb_vram = QComboBox()
-        self.cmb_vram.setEditable(True)
-        self.cmb_vram.addItems(["14", self.t["vram_nolimit"]])
+        self.cmb_vram.setEditable(True)           # pick from the list or type a number (GB)
+        for _v in (14, 10, 7, 0):
+            self.cmb_vram.addItem(str(_v) if _v else self.t["vram_nolimit"], _v)
         self.cmb_vram.setValidator(QRegularExpressionValidator(
-            QRegularExpression(r"(?i)^(\d{0,3}|n|no|no |no l|no li|no lim|no limi|no limit)$"), self))
+            QRegularExpression(r"(?i)^(\d{0,3}|[a-z ]{0,8})$"), self))
         self.cmb_vram.setInsertPolicy(QComboBox.NoInsert)
-        self.cmb_vram.setToolTip("VRAM the AI process may use (GB, default 14). No limit (or 0) = the card's VRAM.\n"
-                                 "Also sets the maximum Auto chunk length.")
+        self._vram_last = 14                      # last valid limit (GB)
+        self.cmb_vram.lineEdit().editingFinished.connect(self._normalize_vram)
+        self.cmb_vram.activated.connect(lambda _i: self._normalize_vram())   # picked from the drop-down
+        self.cmb_mem = QComboBox()
+        for _k, _n in (("auto", "Auto"), ("off", "Off"), ("offload", "Offload"), ("tiled", "Offload + Tiled decode")):
+            self.cmb_mem.addItem(_n, _k)
+        self.cmb_mem.setToolTip("Memory saving method\n"
+                                "Auto: chosen from the VRAM / limit (recommended)\n"
+                                "Off: original fp32 VAE (VRAM 23GB~)\n"
+                                "Offload: model waits in RAM during VAE (VRAM 10~12GB)\n"
+                                "Offload + Tiled decode: also decodes in tiles (VRAM 8GB)\n"
+                                "Except Off, the VAE runs in bf16.")
+        vram_box = QWidget()
+        _vl = QHBoxLayout(vram_box)
+        _vl.setContentsMargins(0, 0, 0, 0)
+        _vl.addWidget(self.cmb_mem, 1)
+        _vl.addWidget(self.cmb_vram, 1)
+        for _w in (self.cmb_mem, self.cmb_vram):
+            _w.setMinimumWidth(0)
+            _w.setSizePolicy(_w.sizePolicy().Policy.Ignored, _w.sizePolicy().verticalPolicy())
+        self.cmb_vram.setToolTip(f"VRAM the AI process may use (GB, default 14). Pick from the list or type a number ({VRAM_LIMIT_MIN}-{VRAM_LIMIT_MAX}). No limit (0) = the card's VRAM.\n"
+                                 f"With 1280x720 (Tiled), chunks are cut to at most {CHUNK_720_AT_14} frames at 14 GB, {CHUNK_720_AT_16} at 16 GB (No limit = the card's VRAM).")
         self.spn_conv = QDoubleSpinBox(); self.spn_conv.setRange(0.0, 1.0); self.spn_conv.setSingleStep(0.1)
         self.spn_conv.setDecimals(1)
         self.spn_conv.setToolTip("0.5 = no shift. Toward 0.0 the scene moves toward the viewer, toward 1.0 away.")
@@ -3247,7 +3363,7 @@ class StereoPilotGUI(QMainWindow):
         o.addWidget(lab_prompt, 1, 0)
         o.addWidget(self.edt_prompt, 1, 1, 1, 3)
         row(2, 0, "disp", self.spn_disp);     row(2, 1, "conv", self.spn_conv)
-        row(4, 1, "vramlimit", self.cmb_vram)
+        row(4, 1, "vramlimit", vram_box)
         self.cmb_gpu = QComboBox()
         self.cmb_gpu.setToolTip(self.t["tip_gpu"])
         self._gpus = []
@@ -3266,9 +3382,6 @@ class StereoPilotGUI(QMainWindow):
         chk_box.addWidget(self.chk_sharpen)
         chk_box.addWidget(self.chk_lowres)
         chk_box.addWidget(self.chk_tiling)
-        self.chk_lowvram = QCheckBox()            # Low-VRAM (right next to Low-Res Composite): VAE in bf16
-        self.chk_lowvram.setChecked(True)
-        chk_box.addWidget(self.chk_lowvram)
         self.chk_compile = QCheckBox()            # Torch.compile (right next to Low-VRAM): default off, verified when checked
         self.chk_compile.setChecked(False)
         self.chk_compile.toggled.connect(self._on_compile_toggled)
@@ -3320,7 +3433,23 @@ class StereoPilotGUI(QMainWindow):
         self.cmb_vcodec.currentTextChanged.connect(self._update_codec_options)
         self.cmb_fps.currentIndexChanged.connect(self._update_scene_for_fps)
         lbl_height = QLabel(); self.lbls["height"] = lbl_height      # Translations are updated in the self.lbls loop
-        e.addWidget(lbl_height, 0, 0);       e.addWidget(self.cmb_height, 0, 1)
+        height_box = QWidget()
+        _hl = QHBoxLayout(height_box)
+        _hl.setContentsMargins(0, 0, 0, 0)
+        self.cmb_native = QComboBox()             # Offload + Tiled decode: model conversion size
+        _hl.addWidget(self.cmb_native)
+        _hl.addWidget(self.cmb_height)
+        _hl.addStretch(1)
+        self.height_box = height_box
+        self.cmb_native.setToolTip("Conversion size (left): the resolution the AI model converts at.\n"
+                                   "832x480: the model's training size, faster, stronger 3D.\n"
+                                   "1280x720: sharper, weaker 3D, slower, 16GB card.\n"
+                                   "(Tiled) = the result is decoded in tiles to save VRAM.\n"
+                                   f"1280x720: chunks are cut to at most {CHUNK_720_AT_14} (14 GB) - {CHUNK_720_AT_16} (16 GB) frames.")
+        self.cmb_height.setToolTip("Output height (right): the size of the saved video (each eye).\n"
+                                   "With Low-Res Composite the converted result is used to build the 3D at this size.\n"
+                                   "It does not change the conversion size.")
+        e.addWidget(lbl_height, 0, 0);       e.addWidget(height_box, 0, 1)
         e.addWidget(self.lbl_vcodec, 0, 2);  e.addWidget(self.cmb_vcodec, 0, 3)
         e.addWidget(self.lbl_preset, 0, 4);  e.addWidget(self.cmb_preset, 0, 5)
         e.addWidget(self.lbl_quality, 0, 6); e.addWidget(self.spn_quality, 0, 7)
@@ -3330,6 +3459,10 @@ class StereoPilotGUI(QMainWindow):
         root.addWidget(self.enc_grp)
         self.chk_lowres.toggled.connect(self._update_height_state)
         self.chk_tiling.toggled.connect(self._on_tiling_toggled)
+        for _sig in (self.cmb_mem.currentIndexChanged, self.chk_lowres.toggled, self.cmb_gpu.currentIndexChanged,
+                     self.chk_tiling.toggled):
+            _sig.connect(self._update_mem_state)
+        self.cmb_native.activated.connect(lambda _i: (self.cfg.update(native_h=self.cmb_native.currentData()), self._sync_output_height()))
 
         # --- Start/end time (above the log window)
         self.chk_start = QCheckBox()
@@ -3376,12 +3509,13 @@ class StereoPilotGUI(QMainWindow):
         for _sig in (self.cmb_fmt.currentIndexChanged, self.cmb_height.currentIndexChanged, self.cmb_vcodec.currentTextChanged,
                      self.cmb_preset.currentTextChanged, self.spn_quality.valueChanged, self.cmb_fps.currentIndexChanged,
                      self.chk_pad169.toggled, self.chk_autogamma.toggled, self.chk_sharpen.toggled, self.chk_lowres.toggled, self.chk_tiling.toggled,
-                     self.chk_lowvram.toggled, self.chk_compile.toggled, self.edt_prompt.editTextChanged, self.cmb_vram.editTextChanged,
+                     self.chk_compile.toggled, self.edt_prompt.editTextChanged, self.cmb_mem.currentIndexChanged,
                      self.spn_conv.valueChanged, self.spn_disp.valueChanged, self.cmb_chunk.currentTextChanged,
                      self.cmb_scene.currentTextChanged, self.cmb_merge.currentTextChanged):
             _sig.connect(self._sync_preset_radio)
         self._sync_preset_radio()              # Fps list is filled by _apply_lang: apply the Fps 16 -> scene cut lock
         self._update_height_state(self.chk_lowres.isChecked())
+        self._update_mem_state()
         self._unify_enc_widths()
         self._check_env()
 
@@ -3397,6 +3531,10 @@ class StereoPilotGUI(QMainWindow):
         width = max(max(w.sizeHint().width() for w in ws), extra, 96)
         for w in ws:
             w.setFixedWidth(width)
+        # Reserve room for both size boxes, so showing / hiding the Tiled box never moves the layout
+        nw = self.cmb_native.fontMetrics().horizontalAdvance("1280x720 (Tiled)") + 36
+        self.cmb_native.setFixedWidth(nw)
+        self.height_box.setFixedWidth(nw + self.height_box.layout().spacing() + width)
 
     @property
     def t(self):
@@ -3426,7 +3564,7 @@ class StereoPilotGUI(QMainWindow):
         self.chk_tiling.blockSignals(True)
         self.chk_tiling.setChecked(bool(c.get("tiling", False)))
         self.chk_tiling.blockSignals(False)
-        self.chk_lowvram.setChecked(bool(c.get("lowvram", True)))
+        self.cmb_mem.setCurrentIndex(max(0, self.cmb_mem.findData(c.get("mem_mode", "auto"))))
         self.chk_compile.blockSignals(True)       # no test compile at start-up (the worker re-checks before using it)
         self.chk_compile.setChecked(bool(c.get("torch_compile", False)))
         self.chk_compile.blockSignals(False)
@@ -3437,7 +3575,7 @@ class StereoPilotGUI(QMainWindow):
             vl = max(0, int(c.get("vram_limit", 14)))
         except Exception:
             vl = 14
-        self.cmb_vram.setEditText(str(vl) if vl > 0 else self.t["vram_nolimit"])
+        self._set_vram(vl)
         _ck = parse_chunk(c.get("chunk_frames", CHUNK_DEFAULT))
         self.cmb_chunk.setCurrentText("Auto" if _ck == CHUNK_AUTO else str(_ck))
         _sc = parse_scene(c.get("scene_threshold", SCENE_DEFAULT))
@@ -3450,10 +3588,11 @@ class StereoPilotGUI(QMainWindow):
 
     def _refresh_native_label(self):
         """The 'native' Output Height item is 832x480 normally and the tile canvas size while Tiling is on."""
-        i = self.cmb_height.findData(MODEL_H)
+        i = self.cmb_height.findData(480)
         if i >= 0:
             w, h = tile_canvas_size()
-            self.cmb_height.setItemText(i, f"{w}x{h}" if self.chk_tiling.isChecked() else self.t["h_native"])
+            self.cmb_height.setItemText(i, f"{w}x{h}" if self.chk_tiling.isChecked() else
+                                        "480p" if self.cmb_native.currentData() == 720 and self._tiled_decode_active() else self.t["h_native"])
 
     def _on_compile_toggled(self, checked: bool):
         """Like DepthLive3D: when the user checks Torch.compile, run a real tiny compile in the worker's python
@@ -3482,6 +3621,52 @@ class StereoPilotGUI(QMainWindow):
         if hasattr(self, "_unify_enc_widths"):
             self._unify_enc_widths()
 
+    def _tiled_decode_active(self) -> bool:
+        """Offload + Tiled decode chosen, or Auto resolving to it (8GB or less)."""
+        mode = self.cmb_mem.currentData()
+        if mode == "auto":
+            g = self._selected_gpu()
+            return effective_vram_gb(self._read_vram(), g[0] if g else 0)[0] <= 8.5
+        return mode == "tiled"
+
+    def _update_mem_state(self, *_):
+        """Tiled decode disables Tiling and offers the model size (720p: 14GB+), with or without Low-Res Composite."""
+        tiled = self._tiled_decode_active()
+        if tiled and self.chk_tiling.isChecked():
+            self.chk_tiling.setChecked(False)
+        self.chk_tiling.setEnabled(not tiled)
+        composite = self.chk_lowres.isChecked()
+        big = False
+        if tiled and self.cmb_mem.currentData() == "tiled":
+            g = self._selected_gpu()
+            big = effective_vram_gb(self._read_vram(), g[0] if g else 0)[0] >= 13.5
+        self.cmb_native.clear()                      # Always shown; selectable only with Tiled decode
+        if tiled:
+            self.cmb_native.addItem("832x480 (Tiled)", 480)
+            if big:
+                self.cmb_native.addItem("1280x720 (Tiled)", 720)
+            self.cmb_native.setCurrentIndex(max(0, self.cmb_native.findData(int(self.cfg.get("native_h", 480)))))
+        else:
+            w, h = tile_canvas_size() if self.chk_tiling.isChecked() else (832, 480)
+            self.cmb_native.addItem(f"{w}x{h}", 480)
+        self.cmb_native.setEnabled(tiled)
+        self.lbls["height"].setEnabled(tiled or composite)
+        self._sync_output_height()
+
+    def _sync_output_height(self, *_):
+        """Low-Res Composite off: Output Height follows the conversion size and cannot be changed."""
+        self._refresh_native_label()
+        i720 = self.cmb_height.findData(720)
+        big = self.cmb_native.currentData() == 720
+        composite = self.chk_lowres.isChecked()
+        if i720 >= 0:
+            self.cmb_height.setItemText(i720, "1280x720" if big and not composite else self.t["h_720"])
+        if not composite:
+            self.cmb_height.blockSignals(True)
+            self.cmb_height.setCurrentIndex(max(0, self.cmb_height.findData(720 if big else 480)))
+            self.cmb_height.blockSignals(False)
+        self.cmb_height.setEnabled(composite)
+
     def _update_height_state(self, composite: bool):
         """Low-Res Composite off: Output Height is disabled and shows the native size (832x480, or the tile canvas with Tiling). On: enabled, previous choice restored."""
         if composite:
@@ -3489,7 +3674,7 @@ class StereoPilotGUI(QMainWindow):
         else:
             if self.cmb_height.isEnabled():       # remember the user's choice before showing 480p
                 self.cfg["height"] = self.cmb_height.currentData()
-            i = self.cmb_height.findData(MODEL_H)
+            i = self.cmb_height.findData(480)
         self.cmb_height.setCurrentIndex(max(0, i))
         self.cmb_height.setEnabled(composite)
         self.lbls["height"].setEnabled(composite)
@@ -3503,7 +3688,7 @@ class StereoPilotGUI(QMainWindow):
     def _preset_expected(self, name: str) -> dict:
         d = dict(DEFAULTS)
         if name == "original":
-            d.update(out_fps="16", pad_16_9=False, auto_gamma=False, sharpen=False, lowres_composite=False, tiling=False, lowvram=False, vram_limit=0)
+            d.update(out_fps="16", pad_16_9=False, auto_gamma=False, sharpen=False, lowres_composite=False, tiling=False, mem_mode="off", vram_limit=0)
         elif name == "tiling":
             d.update(auto_gamma=False, lowres_composite=False, pad_16_9=False, tiling=True)
         return d
@@ -3518,7 +3703,7 @@ class StereoPilotGUI(QMainWindow):
                 "out_fps": self.cmb_fps.currentData() or "src", "vcodec": self.cmb_vcodec.currentText(),
                 "preset": self.cmb_preset.currentText(), "quality": self.spn_quality.value(),
                 "pad": self.chk_pad169.isChecked(), "gamma": self.chk_autogamma.isChecked(),
-                "sharpen": self.chk_sharpen.isChecked(), "lowres": low, "tiling": self.chk_tiling.isChecked(), "lowvram": self.chk_lowvram.isChecked(),
+                "sharpen": self.chk_sharpen.isChecked(), "lowres": low, "tiling": self.chk_tiling.isChecked(), "mem": self.cmb_mem.currentData(),
                 "prompt": self.edt_prompt.currentText().strip() or PROMPT_DEFAULT, "vram": self._read_vram(),
                 "conv": round(self.spn_conv.value(), 1), "disp": round(self.spn_disp.value(), 1),
                 "scene": parse_scene(scene), "merge": parse_merge(self.cmb_merge.currentText()),
@@ -3530,7 +3715,7 @@ class StereoPilotGUI(QMainWindow):
             "fmt": d["fmt"], "height": int(d["height"]) if low else None, "out_fps": str(d["out_fps"]),
             "vcodec": d["vcodec"], "preset": d["preset"], "quality": int(d["quality"]),
             "pad": bool(d["pad_16_9"]), "gamma": bool(d["auto_gamma"]), "sharpen": bool(d["sharpen"]),
-            "lowres": low, "tiling": bool(d["tiling"]), "lowvram": bool(d["lowvram"]), "prompt": d["prompt"] or PROMPT_DEFAULT,
+            "lowres": low, "tiling": bool(d["tiling"]), "mem": d["mem_mode"], "prompt": d["prompt"] or PROMPT_DEFAULT,
             "vram": int(d["vram_limit"]), "conv": round(float(d["conv"]), 1), "disp": round(float(d["disp_scale"]), 1),
             "scene": parse_scene(d["scene_threshold"]), "merge": parse_merge(d["merge_min"]),
             "chunk": str(CHUNK_DEFAULT) if scene_off else CHUNK_AUTO,
@@ -3570,7 +3755,7 @@ class StereoPilotGUI(QMainWindow):
             self.chk_pad169.setChecked(bool(v["pad_16_9"]))
             self.chk_autogamma.setChecked(bool(v["auto_gamma"]))
             self.chk_sharpen.setChecked(bool(v["sharpen"]))
-            self.chk_lowvram.setChecked(bool(v["lowvram"]))
+            self.cmb_mem.setCurrentIndex(max(0, self.cmb_mem.findData(v["mem_mode"])))
             self.chk_tiling.blockSignals(True); self.chk_tiling.setChecked(bool(v["tiling"])); self.chk_tiling.blockSignals(False)
             self._refresh_native_label()
             low = bool(v["lowres_composite"])
@@ -3581,7 +3766,7 @@ class StereoPilotGUI(QMainWindow):
                 self._update_height_state(False); self.cfg["height"] = int(v["height"])
             self.edt_prompt.setEditText(v["prompt"])
             vl = int(v["vram_limit"])
-            self.cmb_vram.setEditText(str(vl) if vl > 0 else self.t["vram_nolimit"])
+            self._set_vram(vl)
             self.spn_conv.setValue(float(v["conv"])); self.spn_disp.setValue(float(v["disp_scale"]))
             self.cmb_scene.setCurrentText("Off" if parse_scene(v["scene_threshold"]) == SCENE_OFF else str(parse_scene(v["scene_threshold"])))
             self.cmb_merge.setCurrentText(str(parse_merge(v["merge_min"])))
@@ -3589,6 +3774,7 @@ class StereoPilotGUI(QMainWindow):
             self.cmb_chunk.setCurrentText("Auto" if self._read_scene() != SCENE_OFF else str(CHUNK_DEFAULT))
             self.cmb_fps.setCurrentIndex(max(0, self.cmb_fps.findData(str(v["out_fps"]))))   # Fps 16 -> scene cut Off + locked
             self._update_chunk_auto()
+            self._update_mem_state()
         finally:
             self._preset_applying = False
         self._sync_preset_radio()
@@ -3661,7 +3847,8 @@ class StereoPilotGUI(QMainWindow):
         else:   # Empty or invalid input: Auto if scene cut is On, the default number if Off
             v = CHUNK_AUTO if self._read_scene() != SCENE_OFF else CHUNK_DEFAULT
         if v == CHUNK_AUTO and self._scene_locked:
-            v = CHUNK_DEFAULT                     # Auto needs scene cut, which is locked Off at Fps 16
+            # Auto needs scene cut, which is locked Off at Fps 16: switch Fps to Original to unlock it
+            self.cmb_fps.setCurrentIndex(max(0, self.cmb_fps.findData("src")))
         if v == CHUNK_AUTO and self._read_scene() == SCENE_OFF:
             # Choosing Auto for chunk turns scene cut back On: the user's last value, or the default
             last = getattr(self, "_last_scene", None)
@@ -3709,15 +3896,49 @@ class StereoPilotGUI(QMainWindow):
                 self.unsetCursor()
         return "" if self._selected_gpu() else self.t["no_gpu"]
 
-    def _read_vram(self) -> int:
-        """VRAM limit (GB). Empty or invalid values give 14; "No limit" or 0 = no limit (returns 0)."""
-        txt = self.cmb_vram.currentText().strip()
-        if txt.lower() == self.t["vram_nolimit"].lower():
+    def _parse_vram_text(self, txt):
+        """Typed / picked text -> VRAM limit in GB (0 = No limit), or None if it cannot be read."""
+        txt = str(txt).strip()
+        if txt.isdigit():
+            v = int(txt)
+            return 0 if v == 0 else max(VRAM_LIMIT_MIN, min(VRAM_LIMIT_MAX, v))
+        if txt[:1].lower() == "n" or (txt and txt.lower() == str(self.t["vram_nolimit"]).strip().lower()):
             return 0
+        return None
+
+    def _vram_label(self, v: int) -> str:
+        return str(v) if v > 0 else str(self.t["vram_nolimit"])
+
+    def _read_vram(self) -> int:
+        """VRAM limit (GB); 0 = no limit."""
+        v = self._parse_vram_text(self.cmb_vram.currentText())
+        return self._vram_last if v is None else v
+
+    def _normalize_vram(self):
+        """Fit the typed VRAM limit to the allowed range (empty / invalid -> the last valid value), write it back, refresh dependants."""
+        v = self._parse_vram_text(self.cmb_vram.currentText())
+        if v is None:
+            v = self._vram_last
+        shown = self._vram_label(v)
+        if self.cmb_vram.currentText() != shown:
+            self.cmb_vram.setEditText(shown)
+        self._vram_last = v
+        self._update_mem_state()
+        self._sync_preset_radio()
+
+    def _set_vram(self, v):
+        """Programmatic change (config load / preset). Refreshes dependants only when the value changed."""
         try:
-            return max(0, int(float(txt)))
+            v = int(v)
         except Exception:
-            return 14
+            v = 14
+        v = 0 if v <= 0 else max(VRAM_LIMIT_MIN, min(VRAM_LIMIT_MAX, v))
+        changed = (v != self._vram_last)
+        self._vram_last = v
+        self.cmb_vram.setEditText(self._vram_label(v))
+        if changed:
+            self._update_mem_state()
+            self._sync_preset_radio()
 
     def _collect_cfg(self):
         c = self.cfg
@@ -3727,7 +3948,7 @@ class StereoPilotGUI(QMainWindow):
             "height": self.cmb_height.currentData() if self.chk_lowres.isChecked() else int(c.get("height", 480)),
             "lowres_composite": self.chk_lowres.isChecked(),
             "tiling": self.chk_tiling.isChecked(),
-            "lowvram": self.chk_lowvram.isChecked(),
+            "mem_mode": self.cmb_mem.currentData(),
             "torch_compile": self.chk_compile.isChecked(),
             "prompt": self.edt_prompt.currentText().strip() or PROMPT_DEFAULT,
             "use_start": self.chk_start.isChecked(), "start_str": self.time_start.time().toString("HH:mm:ss"),
@@ -3794,7 +4015,6 @@ class StereoPilotGUI(QMainWindow):
         self.chk_autogamma.setText(t["auto_gamma"]); self.chk_autogamma.setToolTip(t["tip_auto_gamma"])
         self.chk_lowres.setText(t["lowres_comp"]); self.chk_lowres.setToolTip(t["tip_lowres_comp"])
         self.chk_tiling.setText(t["tiling"]); self.chk_tiling.setToolTip(t["tip_tiling"])
-        self.chk_lowvram.setText(t["lowvram"]); self.chk_lowvram.setToolTip(t["tip_lowvram"])
         self.chk_compile.setText(t["compile"]); self.chk_compile.setToolTip(t["tip_compile"])
         self.chk_sharpen.setText(t["sharpen"]); self.chk_sharpen.setToolTip(t["tip_sharpen"])
         self.lbl_quality.setText(t["cq"] if "nvenc" in self.cmb_vcodec.currentText() else t["crf"])
@@ -3942,12 +4162,16 @@ class StereoPilotGUI(QMainWindow):
             if r_tn == "cancel":
                 return
             scene_off_run = (r_tn == "off")
+        self._normalize_vram()
         self._collect_cfg()
         c = self.cfg
         _sec = lambda q: q.hour() * 3600 + q.minute() * 60 + q.second()
         start_sec, end_sec = _sec(self.time_start.time()), _sec(self.time_end.time())
         if c["use_end"] and end_sec <= (start_sec if c["use_start"] else 0):
             QMessageBox.warning(self, t["title"], t["err_time_order"]); return
+        global MODEL_W, MODEL_H
+        big = (self._tiled_decode_active() and self.cmb_native.currentData() == 720)
+        MODEL_W, MODEL_H = (1280, 720) if big else (832, 480)
         params = {
             "files": files,
             "output_dir": c["output_dir"], "prompt": (str(c.get("prompt", "")).strip() or PROMPT_DEFAULT),
@@ -3956,7 +4180,7 @@ class StereoPilotGUI(QMainWindow):
             "use_end": bool(c["use_end"]), "end_sec": end_sec,
             "steps": HARD["steps"], "guide": HARD["guide"], "shift": HARD["shift"],
             "seed": HARD["seed"], "tdtype": HARD["tdtype"], "torch_compile": bool(c.get("torch_compile", False)), "gpu": int(c["gpu"]),
-            "vcodec": c["vcodec"], "preset": c["preset"], "quality": int(c["quality"]), "pad169": bool(c.get("pad_16_9", True)), "auto_gamma": bool(c.get("auto_gamma", True)), "sharpen": bool(c.get("sharpen", False)), "audio": HARD["audio"], "lowvram": bool(c.get("lowvram", True)),
+            "vcodec": c["vcodec"], "preset": c["preset"], "quality": int(c["quality"]), "pad169": bool(c.get("pad_16_9", True)), "auto_gamma": bool(c.get("auto_gamma", True)), "sharpen": bool(c.get("sharpen", False)), "audio": HARD["audio"], "mem_mode": c.get("mem_mode", "auto"),
             "vram_limit": int(c["vram_limit"]), "fps": (str(c.get("out_fps", "src")) if str(c.get("out_fps", "src")) in ("src", "16") else "src"),
             "disp_scale": min(1.5, max(1.0, float(c.get("disp_scale", 1.0)))),
             "conv": float(c.get("conv", 0.5)), "conv_edge": HARD["conv_edge"],
@@ -3964,6 +4188,7 @@ class StereoPilotGUI(QMainWindow):
             "scene_threshold": SCENE_OFF if (scene_off_run or str(c.get("out_fps", "src")) == "16") else parse_scene(c["scene_threshold"]),
             "merge_min": parse_merge(c["merge_min"]),
         }
+        self._log(f"[Info] model conversion size: {MODEL_W}x{MODEL_H}")
         _g = self._selected_gpu()
         if _g:
             self._log(f"[Info] GPU {_g[0]}: {_g[1]} ({_g[2]:.0f} GB)")
@@ -3972,7 +4197,7 @@ class StereoPilotGUI(QMainWindow):
             self._log(f"[Info] Tiling on: {TILE_COLS}x{TILE_ROWS} tiles, overlap {TILE_OV_PCT:g}%, seam compensation {TILE_COMP_RANGE}%, global depth reference {'on' if TILE_GLOBAL_REF else 'off'}, "
                       f"canvas {_tw}x{_th} (conversion takes about {TILE_COLS * TILE_ROWS + (1 if TILE_GLOBAL_REF else 0)}x longer).")
         if not params["lowres_composite"]:
-            _nat = "x".join(map(str, tile_canvas_size())) if params["tiling"] else "832x480"
+            _nat = "x".join(map(str, tile_canvas_size())) if params["tiling"] else f"{MODEL_W}x{MODEL_H}"
             self._log(f"[Info] Low-Res Composite off: {_nat} conversion only (3D Strength / Convergence are not applied).")
         if scene_off_run:
             self._log("[Warn] scene cut is off for this run (model download failed).")
