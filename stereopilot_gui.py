@@ -1638,11 +1638,15 @@ TILE_GLOBAL_MAXSHIFT = 40.0  # largest shift applied to the right eye by this co
 TILE_GLOBAL_EMA = 0.5        # temporal smoothing of gain / offset (weight of the previous frame)
 
 
-def tile_canvas_size() -> tuple:
-    """Size of the stitched canvas (the source is center-cropped to this size): 1640x946 for 2x2 tiles with 3% overlap."""
-    ov_x = int(round(MODEL_W * TILE_OV_PCT / 100.0 / 2)) * 2 if TILE_COLS > 1 else 0
-    ov_y = int(round(MODEL_H * TILE_OV_PCT / 100.0 / 2)) * 2 if TILE_ROWS > 1 else 0
-    return (MODEL_W * TILE_COLS - ov_x * (TILE_COLS - 1), MODEL_H * TILE_ROWS - ov_y * (TILE_ROWS - 1))
+def tile_canvas_size(mw: int | None = None, mh: int | None = None) -> tuple:
+    """Size of the stitched canvas (the source is center-cropped to this size): 1640x946 for 2x2 tiles with 3% overlap.
+    mw / mh = model size; default = the current run's size (MODEL_W / MODEL_H). The GUI labels pass 832x480 explicitly,
+    because the globals still hold the size of the previous run (e.g. 1280x720) until the next run starts."""
+    mw = MODEL_W if mw is None else mw
+    mh = MODEL_H if mh is None else mh
+    ov_x = int(round(mw * TILE_OV_PCT / 100.0 / 2)) * 2 if TILE_COLS > 1 else 0
+    ov_y = int(round(mh * TILE_OV_PCT / 100.0 / 2)) * 2 if TILE_ROWS > 1 else 0
+    return (mw * TILE_COLS - ov_x * (TILE_COLS - 1), mh * TILE_ROWS - ov_y * (TILE_ROWS - 1))
 
 
 def _paths(x) -> list:
@@ -3590,7 +3594,7 @@ class StereoPilotGUI(QMainWindow):
         """The 'native' Output Height item is 832x480 normally and the tile canvas size while Tiling is on."""
         i = self.cmb_height.findData(480)
         if i >= 0:
-            w, h = tile_canvas_size()
+            w, h = tile_canvas_size(832, 480)     # Tiling is only possible at 832x480 (not with Offload + Tiled decode)
             self.cmb_height.setItemText(i, f"{w}x{h}" if self.chk_tiling.isChecked() else
                                         "480p" if self.cmb_native.currentData() == 720 and self._tiled_decode_active() else self.t["h_native"])
 
@@ -3647,7 +3651,7 @@ class StereoPilotGUI(QMainWindow):
                 self.cmb_native.addItem("1280x720 (Tiled)", 720)
             self.cmb_native.setCurrentIndex(max(0, self.cmb_native.findData(int(self.cfg.get("native_h", 480)))))
         else:
-            w, h = tile_canvas_size() if self.chk_tiling.isChecked() else (832, 480)
+            w, h = tile_canvas_size(832, 480) if self.chk_tiling.isChecked() else (832, 480)
             self.cmb_native.addItem(f"{w}x{h}", 480)
         self.cmb_native.setEnabled(tiled)
         self.lbls["height"].setEnabled(tiled or composite)
