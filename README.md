@@ -164,7 +164,7 @@ The total conversion time is roughly proportional to the number of frames to con
 ## Troubleshooting
 
 **Q: The program is too difficult to use.**<br>
-A: The recommended way to convert is as follows. Keep the preset at its default, set your desired stereo strength and convergence values, and set the VRAM MODE number to match your graphics card. (For 16 GB of VRAM, enter 14; for 12 GB, enter 10; for 24 GB, choose No limit or type 22.) Next, in the encoding options, set the enabled second Output resolution to your desired resolution. Finally, choose your preferred encoding options and click Convert.
+A: The recommended way to convert is as follows. Keep the preset at its default, set your desired 3D strength and convergence values, and set the VRAM MODE number to match your graphics card. (For 16 GB of VRAM, enter 14; for 12 GB, enter 10; for 24 GB, choose No limit or type 22.) Next, in the encoding options, set the enabled second Output resolution to your desired resolution. Finally, choose your preferred encoding options and click Convert.
 
 **Q: I want to output at 1080p resolution.**<br>
 A: Turn on the Low-Res Composite option, then set the resolution in the second resolution dropdown of the Output option. The left Output resolution is the resolution the model actually converts at, while the right resolution is the composite resolution generated from the model's output.
