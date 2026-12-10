@@ -166,17 +166,16 @@ The total conversion time is roughly proportional to the number of frames to con
 **Q: The program is too difficult to use.**<br>
 A: The recommended way to convert is as follows. Keep the preset at its default, set your desired stereo strength and convergence values, and set the VRAM MODE number to match your graphics card. (For 16 GB of VRAM, enter 14; for 12 GB, enter 10; for 24 GB, choose No limit or type 22.) Next, in the encoding options, set the enabled second Output resolution to your desired resolution. Finally, choose your preferred encoding options and click Convert.
 
-**Q: The converted scene looks blurry.**<br>
-A: StereoPilot's conversion quality drops significantly in dark scenes. If a bright scene precedes the problematic one, try converting from that bright scene through to the problematic scene in a single pass. Results may also vary depending on the chunk length. You can also try the **Tiling** option on the problematic part (use *Start Time* / *End Time*). It may improve detail, but the 3D depth may look unnatural and conversion is about 5x slower.
-
 **Q: I want to output at 1080p resolution.**<br>
 A: Turn on the Low-Res Composite option, then set the resolution in the second resolution dropdown of the Output option. The left Output resolution is the resolution the model actually converts at, while the right resolution is the composite resolution generated from the model's output.
 
+**Q: The converted scene looks blurry or the conversion quality is poor.**<br>
+A: StereoPilot can only convert at a low resolution of 480p, and conversion quality drops significantly in dark scenes. First, try turning on the Gamma and Sharpen options, which can give you better results. If the result is still poor, also enable the Tiling option on the problematic part only (use Start Time / End Time). It may improve detail further, but conversion becomes about 5x slower, and the 3D depth may look somewhat unnatural.
+
+If a bright scene precedes the problematic one, converting from that bright scene through to the problematic scene in a single pass can also help. Results may vary depending on the chunk length.
+
 **Q: The conversion speed is too slow.**<br>
 A: The Tiling option can make conversion up to 5x slower than the default setting, because it converts the same scene five times. Use it only briefly on scenes where the result is really poor. Also, the longer a scene is, the more the conversion time increases. The program's minimum chunk length is 81 frames, so if conversion is too slow, try setting the chunk length to 81.
-
-**Q: The conversion quality is very poor.**<br>
-A: StereoPilot can only convert at a low resolution of 480p, and conversion quality drops significantly in dark scenes. Turning on the Gamma and Sharpen options can give you better results than before.
 
 ## Credits (Acknowledgements)
 
