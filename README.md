@@ -169,6 +169,9 @@ A: StereoPilot's conversion quality drops significantly in dark scenes. If a bri
 **Q: I want to output at 1080p resolution.**<br>
 A: Turn on the Low-Res Composite option, then set the resolution in the second resolution dropdown of the Output option. The left Output resolution is the resolution the model actually converts at, while the right resolution is the composite resolution generated from the model's output.
 
+**Q: The conversion speed is too slow.**<br>
+A: The Tiling option can make conversion up to 5x slower than the default setting, because it converts the same scene five times. Use it only briefly on scenes where the result is really poor. Also, the longer a scene is, the more the conversion time increases. The program's minimum chunk length is 81 frames, so if conversion is too slow, try setting the chunk length to 81.
+
 ## Credits (Acknowledgements)
 
 This project uses source code from [StereoPilot](https://github.com/KlingTeam/StereoPilot) (MIT License, Copyright (c) 2025 StereoPilot Team).<br>
