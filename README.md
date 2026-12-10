@@ -54,6 +54,16 @@ This step is optional. StereoPilot works without torch.compile, so follow these 
 
 Alternatively, you can simply run the installer script (`.bat`) from the [release page](https://github.com/wake-82/StereoPilot-GUI/releases/tag/v1.0) again to reinstall.
 
+## Rolling Back to a Previous Version
+
+If you'd like to go back to an earlier version, you can do so by replacing `stereopilot_gui.py` with a copy from the Backup folder.
+
+1. Open the [Backup folder](https://github.com/wake-82/StereoPilot-GUI/tree/main/Backup) on GitHub and go into the folder of the version you want (for example, [v1.2](https://github.com/wake-82/StereoPilot-GUI/tree/main/Backup/v1.2)).
+2. Open [`stereopilot_gui.py`](https://github.com/wake-82/StereoPilot-GUI/blob/main/Backup/v1.2/stereopilot_gui.py) in that folder and click the **Download raw file** button to download it.
+3. Copy the downloaded `stereopilot_gui.py` into the `stereopilot-gui` folder inside the folder where StereoPilot is installed, and **overwrite** the existing file.
+   * Example path: `C:\<your install folder>\stereopilot-gui`
+4. Start the program with `run.bat`.
+
 ## Options
 
 ### Input / Output
