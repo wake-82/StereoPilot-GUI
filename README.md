@@ -44,6 +44,7 @@ This step is optional. StereoPilot works without torch.compile, so follow these 
 | v1.1 | Changed the Gamma value and the order in which Sharpen is applied, and reduced the blotchy (stain-like) patches that appeared when compositing with Low-Res Composite. Turning on the Gamma and Sharpen options slightly reduces artifacts. |
 | v1.2 | Added the Tiling option and the Torch.compile option. |
 | v1.3 | Replaced the **Low-VRAM** option with the **VRAM Mode** option (Auto / Off / Offload / Offload + Tiled decode). **Auto** works like the former Low-VRAM On and **Off** like the former Low-VRAM Off; **Offload** and **Offload + Tiled decode** are new and make conversion possible on GPUs with less VRAM. Added an experimental 1280x720 conversion size for Offload + Tiled decode (VRAM limit 16 GB or more).  |
+| v1.4 | Simplified the complex UI to make it easier for beginners to use. Toggle Enable Advanced Options on to reveal all hidden options. |
 
 ## How to Update
 
@@ -77,7 +78,7 @@ If you'd like to go back to an earlier version, you can do so by replacing `ster
 
 | Option | Default | Description |
 |---|---|---|
-| **Preset** | Default | **Default** restores the program defaults. **Original** restores StereoPilot's own defaults (Fps 16, Pad 16:9 off, Gamma off, Sharpen off, Low-Res Composite off, Tiling off, VRAM Mode = Off, VRAM limit = No limit). **Custom** is only a status indicator that is selected automatically when your settings match neither preset. Input/output paths, start/end time and GPU and Torch.compile are kept when a preset is applied. |
+| **Preset** | Default | Default restores the program defaults. Custom is only a status indicator that is selected automatically when your settings match neither preset. Input/output paths, start/end time, GPU, and Torch.compile are kept when a preset is applied. Toggle Enable Advanced Options on to display hidden options. |
 | **Prompt** | `A high quality video.` | Short English text prompt given to the model. It is used for every chunk. An empty field falls back to the default. |
 | **Output Format** | Full SBS | Stereo layout of the result: Full SBS (side by side, 2x width), Half SBS (side by side, half width), Full TB (top/bottom, 2x height), Half TB (top/bottom, half height), Anaglyph (red-cyan, full color) or Anaglyph (red-cyan, half color). |
 | **3D Strength** | 1.0 | Scales the left/right disparity (1.0–1.5). 1.0 is the model's original depth. Higher values strengthen the 3D effect, but occlusion edges may look unnatural above ~1.5x. |
@@ -139,17 +140,6 @@ The GUI's additional features are workarounds built around the official model, s
 - **Sharpen** – The sharpening is applied to the model input, not to the final image, so it only reduces artifacts slightly and does not make the final output sharper. With Low-Res Composite off, the sharpened model input is also used as the left eye.
 - **Non-16:9 videos** – The model input is 16:9 (832×480); other aspect ratios are center-cropped or padded before conversion, which can reduce quality at the cropped or padded areas.
 - **Processing time** – Chunk-by-chunk conversion, optical flow and compositing make long videos slow to convert.
-
-## Getting Official-Equivalent Quality
-
-To get results closest to the official StereoPilot:
-
-1. Use a **single 16:9 video of about 5 seconds** (use *Start Time* / *End Time* to trim a longer video).
-2. Select the **Original** preset.
-
-The **Original** preset sets Fps to 16, turns off Scene cut, Pad 16:9, Gamma, Sharpen, Low-Res Composite and Tiling, sets VRAM Mode to *Off* (fp32 VAE), and sets the VRAM limit to *No limit*. This produces a plain 832×480, 81-frame conversion at 16 fps with no warping, compositing or extra processing. Note that VRAM Mode is Off in this preset, so more VRAM is required than with the default settings.
-
-The model inference itself then runs with the same settings as the official program. The only differences are that the output is packed into your selected stereo format and re-encoded.
 
 ## Resolution, Frames and Processing Cost
 
