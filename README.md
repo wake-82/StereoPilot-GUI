@@ -40,10 +40,6 @@ This step is optional. StereoPilot works without torch.compile, so follow these 
 
 | Version | Changes |
 |---|---|
-| v1.0 | First release. |
-| v1.1 | Changed the Gamma value and the order in which Sharpen is applied, and reduced the blotchy (stain-like) patches that appeared when compositing with Low-Res Composite. Turning on the Gamma and Sharpen options slightly reduces artifacts. |
-| v1.2 | Added the Tiling option and the Torch.compile option. |
-| v1.3 | Replaced the **Low-VRAM** option with the **VRAM Mode** option (Auto / Off / Offload / Offload + Tiled decode). **Auto** works like the former Low-VRAM On and **Off** like the former Low-VRAM Off; **Offload** and **Offload + Tiled decode** are new and make conversion possible on GPUs with less VRAM. Added an experimental 1280x720 conversion size for Offload + Tiled decode (VRAM limit 16 GB or more).  |
 | v1.4 | Simplified the complex UI to make it easier for beginners to use. Toggle Enable Advanced Options on to reveal all hidden options. |
 
 ## How to Update
